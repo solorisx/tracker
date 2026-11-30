@@ -85,6 +85,7 @@
   .footer > * { flex: 1; }
   .progress { color: var(--muted); font-size: .9rem; }
   .link { background: none; border: none; color: var(--accent); padding: 8px 0; min-height: 0; font-weight: 600; }
+  .opts.dim .opt { opacity: .45; }
   .notes { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 14px; }
   input[type="text"] {
     font: inherit; color: var(--text); background: var(--card);
@@ -132,7 +133,7 @@
 /* ---------- Questions (edit here to add / change / translate) ---------- */
 const QUESTIONS = [
   { id: 'mood', prompt: 'How do I feel?', label: 'Feeling', options: [
-    ['😌', 'calm'], ['🌱', 'hopeful'], ['😩', 'drained'], ['😰', 'anxious'],
+    ['😊', 'happy'], ['😌', 'calm'], ['🌱', 'hopeful'], ['😩', 'drained'], ['😰', 'anxious'],
     ['🤯', 'overwhelmed'], ['😢', 'sad'], ['😠', 'irritated'] ] },
   { id: 'energy', prompt: 'Energy?', label: 'Energy', scale: true, options: [
     ['🪫', 'empty'], ['😴', 'low'], ['😐', 'okay'], ['🙂', 'good'], ['⚡', 'full'] ] },
@@ -140,8 +141,7 @@ const QUESTIONS = [
     ['💪', 'fine'], ['😬', 'tense'], ['🤕', 'pain'], ['🤢', 'unwell'], ['🥱', 'tired'] ] },
   { id: 'day', prompt: 'How was the day?', label: 'Day', notes: true, options: [
     ['☀️', 'good'], ['⛅', 'mixed'], ['🌧️', 'heavy'], ['⛈️', 'rough'] ] },
-  { id: 'high', prompt: 'Any highlights?', label: 'Highlights', multi: true,
-    text: { key: 'highText', icon: '✨', placeholder: '✨ Anything else? (optional)' }, options: [
+  { id: 'high', prompt: 'Any highlights?', label: 'Highlights', multi: true, options: [
     ['🤝', 'people'], ['🌳', 'outside'], ['✅', 'got things done'], ['😋', 'good food'],
     ['🎵', 'fun'], ['😴', 'good rest'], ['💬', 'good talk'] ] },
   { id: 'need', prompt: 'What do I need?', label: 'Need', options: [
@@ -193,7 +193,10 @@ function toast(text) {
 }
 
 /* ---------- Message ---------- */
+function ownText(q, a) { return ((a.own && a.own[q.id]) || '').trim(); }
 function answerText(q, a) {
+  const own = ownText(q, a);
+  if (own) return '✏️ ' + own;
   const v = a[q.id];
   if (v == null || (Array.isArray(v) && !v.length)) return '';
   if (q.multi) return v.map((i) => q.options[i].join(' ')).join(', ');
@@ -216,18 +219,24 @@ function buildMessage(a, ts) {
     const t = answerText(q, a);
     const good = q.notes && (a.dayGood || '').trim();
     const bad = q.notes && (a.dayBad || '').trim();
-    const extra = q.text && (a[q.text.key] || '').trim();
-    if (t || good || bad || extra) lines.push(`${q.label}: ${t}`.trimEnd());
-    if (extra) lines.push(`   ${q.text.icon} ${extra}`);
+    if (t || good || bad) lines.push(`${q.label}: ${t}`.trimEnd());
     if (good) lines.push(`   👍 ${good}`);
     if (bad) lines.push(`   👎 ${bad}`);
   }
   lines.push('', 'How about you? 🙂');
+  const link = appLink();
+  if (link) lines.push(link);
   return lines.join('\n');
 }
 function hasAnswers(a) {
-  return QUESTIONS.some((q) => answerText(q, a) || (q.text && (a[q.text.key] || '').trim())) ||
+  return QUESTIONS.some((q) => answerText(q, a)) ||
     !!((a.dayGood || '').trim() || (a.dayBad || '').trim());
+}
+// Link back to this page so the partner can answer — only when hosted (not localhost / file).
+function appLink() {
+  const { protocol, hostname } = location;
+  if (!/^https?:$/.test(protocol) || ['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(hostname)) return '';
+  return location.origin + location.pathname;
 }
 function threemaUrl(text) {
   const id = store.settings.partnerId;
@@ -238,7 +247,7 @@ function threemaUrl(text) {
 /* ---------- State & navigation ---------- */
 let s;
 function reset() {
-  s = { screen: 'home', answers: {}, flow: [], step: 0, editing: false, notesOpen: false, recorded: false, ts: Date.now(), viewing: null };
+  s = { screen: 'home', answers: {}, flow: [], step: 0, editing: false, notesOpen: false, ownOpen: false, recorded: false, ts: Date.now(), viewing: null };
 }
 function go(screen) { s.screen = screen; render(); }
 function start(ids) {
@@ -247,13 +256,13 @@ function start(ids) {
   go('question');
 }
 function next() {
-  s.notesOpen = false;
+  s.notesOpen = false; s.ownOpen = false;
   if (s.editing) { s.editing = false; return go('summary'); }
   s.step++;
   go(s.step >= s.flow.length ? 'summary' : 'question');
 }
 function back() {
-  s.notesOpen = false;
+  s.notesOpen = false; s.ownOpen = false;
   if (s.editing) { s.editing = false; return go('summary'); }
   if (s.step > 0) { s.step--; return go('question'); }
   reset();
@@ -265,6 +274,7 @@ function editQuestion(id) {
   s.step = i;
   s.editing = true;
   s.notesOpen = !!(id === 'day' && (s.answers.dayGood || s.answers.dayBad));
+  s.ownOpen = !!ownText(byId[id], s.answers);
   go('question');
 }
 function record() {
@@ -279,6 +289,7 @@ function record() {
 /* ---------- Screens ---------- */
 function entryEmoji(a) {
   for (const id of ['mood', 'energy', 'day', 'need', 'us']) {
+    if (ownText(byId[id], a)) return '✏️';
     const v = a[id];
     if (v != null) return byId[id].options[v][0];
   }
@@ -316,8 +327,11 @@ function renderHome() {
 function renderQuestion() {
   const q = byId[s.flow[s.step]];
   const a = s.answers;
-  const answered = q.multi ? (a[q.id] || []).length > 0 : a[q.id] != null;
+  const answered = !!answerText(q, a);
+  const setOwn = (v) => { a.own = a.own || {}; if (v) a.own[q.id] = v; else delete a.own[q.id]; };
   const pick = (i) => {
+    // emoji and own words are alternatives: picking an emoji drops the text
+    setOwn(''); s.ownOpen = false;
     if (q.multi) {
       const set = new Set(a[q.id] || []);
       set.has(i) ? set.delete(i) : set.add(i);
@@ -331,25 +345,37 @@ function renderQuestion() {
   const skip = () => {
     delete a[q.id];
     if (q.notes) { delete a.dayGood; delete a.dayBad; }
-    if (q.text) delete a[q.text.key];
+    setOwn('');
     next();
   };
-  const needsNext = q.multi || s.notesOpen;
+  const needsNext = q.multi || s.notesOpen || s.ownOpen;
+  const ownInput = s.ownOpen && h('input', { type: 'text', class: 'own', placeholder: '✏️ In my own words…',
+    'aria-label': 'In my own words', value: (a.own && a.own[q.id]) || '', maxlength: '200',
+    oninput: (ev) => {
+      setOwn(ev.target.value);
+      if (ev.target.value.trim()) {  // typing replaces any emoji choice (without re-rendering, to keep focus)
+        delete a[q.id];
+        $app.querySelectorAll('.opt').forEach((b) => b.setAttribute('aria-pressed', 'false'));
+      }
+      $app.querySelector('.opts').classList.toggle('dim', !!ev.target.value.trim());
+    } });
   return [
     h('div', { class: 'bar' },
       h('button', { class: 'ghost', onclick: back }, '← Back'),
       h('span', { class: 'progress' }, s.editing ? 'Change' : `${s.step + 1} / ${s.flow.length}`)),
     h('h1', { tabindex: '-1' }, q.prompt),
     q.multi && h('p', { class: 'muted' }, 'Pick any, then tap Next.'),
-    h('div', { class: 'opts', role: 'group', 'aria-label': q.prompt },
+    h('div', { class: 'opts' + (ownText(q, a) ? ' dim' : ''), role: 'group', 'aria-label': q.prompt },
       q.options.map(([e, l], i) => {
         const on = q.multi ? (a[q.id] || []).includes(i) : a[q.id] === i;
         return h('button', { class: 'opt', 'aria-pressed': String(on), 'aria-label': l, onclick: () => pick(i) },
           h('span', { class: 'e', 'aria-hidden': 'true' }, e), h('span', { class: 'l' }, l));
       })),
-    q.text && h('input', { type: 'text', class: 'textq', style: 'margin-top:16px', placeholder: q.text.placeholder,
-      'aria-label': q.text.placeholder, value: a[q.text.key] || '',
-      oninput: (ev) => { a[q.text.key] = ev.target.value; } }),
+    s.ownOpen
+      ? h('div', { class: 'notes', style: 'margin-top:16px' }, ownInput)
+      : h('button', { class: 'link', style: 'margin-top:12px; align-self:flex-start',
+          onclick: () => { s.ownOpen = true; render(); $app.querySelector('input.own')?.focus(); } },
+          '✏️ In my own words instead'),
     q.notes && (s.notesOpen
       ? h('div', { class: 'notes', style: 'margin-top:16px' },
           h('input', { type: 'text', placeholder: '👍 What went well? (optional)', 'aria-label': 'What went well', value: a.dayGood || '',
@@ -382,7 +408,6 @@ function renderSummary() {
       const t = answerText(q, a);
       const notes = [
         q.notes && a.dayGood && '👍 ' + a.dayGood, q.notes && a.dayBad && '👎 ' + a.dayBad,
-        q.text && a[q.text.key] && q.text.icon + ' ' + a[q.text.key],
       ].filter((n) => n && n.trim().length > 2);
       return h('button', { class: 'row' + (t || notes.length ? '' : ' empty'), onclick: () => editQuestion(q.id) },
         h('span', { class: 'k' }, q.label),

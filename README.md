@@ -6,7 +6,7 @@ A tiny emoji mood check-in for two people. You answer up to seven questions with
 
 1. Open the page and tap **⚙️**. Enter your name (optional) and your **partner's Threema ID** (their Threema app → *My Profile*).
 2. Tap **Check in**, or **⚡ Low energy** for just *mood + need* (3 taps total).
-   Every question can be skipped, and "＋ add a word" on the *Day* question is optional.
+   Every question can be skipped. Instead of an emoji you can tap **✏️ In my own words instead** and type a short answer; it replaces the emoji for that question. "＋ add a word" on the *Day* question adds optional 👍/👎 notes.
 3. On the summary, tap a line to change it, then:
    - **Send in Threema → ID** opens Threema with the message ready for your partner
    - **Share…** opens the phone's share sheet
@@ -16,17 +16,19 @@ Example message:
 
 ```
 🫶 Sam’s check-in · Mon 30 Nov, 20:14
-Feeling: 😩 drained
+Feeling: ✏️ tired but ok
 Energy: 🪫 ●○○○○ 1/5
 Day: ⛅ mixed
    👍 walk at lunch
 Highlights: 🤝 people, 🌳 outside
-   ✨ first snow
 Need: 👂 to be heard
 Us: ❤️ close
 
 How about you? 🙂
+https://your-host.example/
 ```
+
+When the page is hosted, the message ends with a link back to it so your partner can check in too. On `localhost` or when opened as a file, there's no link.
 
 Each of you sets it up on your own phone with the *other's* Threema ID.
 
@@ -46,6 +48,6 @@ All files are static: `index.html`, `manifest.webmanifest`, `sw.js`, icons.
 
 ## Changing the questions
 
-The questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields on *Day*) and `text: { key, icon, placeholder }` (an always-visible free-text field, as on *Highlights*). `QUICK` lists the questions used by the low-energy button.
+The questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields on *Day*). Every question automatically offers the ✏️ own-words alternative. `QUICK` lists the questions used by the low-energy button.
 
 If you change files and want installed home-screen apps to refresh their offline copy, bump `CACHE` in `sw.js`.
