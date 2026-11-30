@@ -140,6 +140,10 @@ const QUESTIONS = [
     ['💪', 'fine'], ['😬', 'tense'], ['🤕', 'pain'], ['🤢', 'unwell'], ['🥱', 'tired'] ] },
   { id: 'day', prompt: 'How was the day?', label: 'Day', notes: true, options: [
     ['☀️', 'good'], ['⛅', 'mixed'], ['🌧️', 'heavy'], ['⛈️', 'rough'] ] },
+  { id: 'high', prompt: 'Any highlights?', label: 'Highlights', multi: true,
+    text: { key: 'highText', icon: '✨', placeholder: '✨ Anything else? (optional)' }, options: [
+    ['🤝', 'people'], ['🌳', 'outside'], ['✅', 'got things done'], ['😋', 'good food'],
+    ['🎵', 'fun'], ['😴', 'good rest'], ['💬', 'good talk'] ] },
   { id: 'need', prompt: 'What do I need?', label: 'Need', options: [
     ['🫥', 'space'], ['🤗', 'reassurance'], ['🎮', 'distraction'], ['👂', 'to be heard'],
     ['🛋️', 'rest'], ['🍫', 'something nice'] ] },
@@ -212,7 +216,9 @@ function buildMessage(a, ts) {
     const t = answerText(q, a);
     const good = q.notes && (a.dayGood || '').trim();
     const bad = q.notes && (a.dayBad || '').trim();
-    if (t || good || bad) lines.push(`${q.label}: ${t}`.trimEnd());
+    const extra = q.text && (a[q.text.key] || '').trim();
+    if (t || good || bad || extra) lines.push(`${q.label}: ${t}`.trimEnd());
+    if (extra) lines.push(`   ${q.text.icon} ${extra}`);
     if (good) lines.push(`   👍 ${good}`);
     if (bad) lines.push(`   👎 ${bad}`);
   }
@@ -220,7 +226,8 @@ function buildMessage(a, ts) {
   return lines.join('\n');
 }
 function hasAnswers(a) {
-  return QUESTIONS.some((q) => answerText(q, a)) || !!((a.dayGood || '').trim() || (a.dayBad || '').trim());
+  return QUESTIONS.some((q) => answerText(q, a) || (q.text && (a[q.text.key] || '').trim())) ||
+    !!((a.dayGood || '').trim() || (a.dayBad || '').trim());
 }
 function threemaUrl(text) {
   const id = store.settings.partnerId;
@@ -324,6 +331,7 @@ function renderQuestion() {
   const skip = () => {
     delete a[q.id];
     if (q.notes) { delete a.dayGood; delete a.dayBad; }
+    if (q.text) delete a[q.text.key];
     next();
   };
   const needsNext = q.multi || s.notesOpen;
@@ -339,6 +347,9 @@ function renderQuestion() {
         return h('button', { class: 'opt', 'aria-pressed': String(on), 'aria-label': l, onclick: () => pick(i) },
           h('span', { class: 'e', 'aria-hidden': 'true' }, e), h('span', { class: 'l' }, l));
       })),
+    q.text && h('input', { type: 'text', class: 'textq', style: 'margin-top:16px', placeholder: q.text.placeholder,
+      'aria-label': q.text.placeholder, value: a[q.text.key] || '',
+      oninput: (ev) => { a[q.text.key] = ev.target.value; } }),
     q.notes && (s.notesOpen
       ? h('div', { class: 'notes', style: 'margin-top:16px' },
           h('input', { type: 'text', placeholder: '👍 What went well? (optional)', 'aria-label': 'What went well', value: a.dayGood || '',
@@ -369,7 +380,10 @@ function renderSummary() {
     h('p', { class: 'muted' }, 'Tap a line to change or add it.'),
     h('div', { class: 'card' }, QUESTIONS.map((q) => {
       const t = answerText(q, a);
-      const notes = q.notes ? [a.dayGood && '👍 ' + a.dayGood, a.dayBad && '👎 ' + a.dayBad].filter(Boolean) : [];
+      const notes = [
+        q.notes && a.dayGood && '👍 ' + a.dayGood, q.notes && a.dayBad && '👎 ' + a.dayBad,
+        q.text && a[q.text.key] && q.text.icon + ' ' + a[q.text.key],
+      ].filter((n) => n && n.trim().length > 2);
       return h('button', { class: 'row' + (t || notes.length ? '' : ' empty'), onclick: () => editQuestion(q.id) },
         h('span', { class: 'k' }, q.label),
         h('span', { class: 'grow' }, t || (notes.length ? '' : '＋ add'),

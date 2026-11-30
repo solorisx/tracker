@@ -1,6 +1,6 @@
 # Check-in 🫶
 
-A tiny emoji mood check-in for two people. You answer up to six questions with one tap each and send the result to your partner in Threema. It has no backend, no build step and no dependencies.
+A tiny emoji mood check-in for two people. You answer up to seven questions with one tap each and send the result to your partner in Threema. It has no backend, no build step and no dependencies.
 
 ## Using it
 
@@ -20,6 +20,8 @@ Feeling: 😩 drained
 Energy: 🪫 ●○○○○ 1/5
 Day: ⛅ mixed
    👍 walk at lunch
+Highlights: 🤝 people, 🌳 outside
+   ✨ first snow
 Need: 👂 to be heard
 Us: ❤️ close
 
@@ -44,6 +46,6 @@ All files are static: `index.html`, `manifest.webmanifest`, `sw.js`, icons.
 
 ## Changing the questions
 
-The questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields). `QUICK` lists the questions used by the low-energy button.
+The questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields on *Day*) and `text: { key, icon, placeholder }` (an always-visible free-text field, as on *Highlights*). `QUICK` lists the questions used by the low-energy button.
 
 If you change files and want installed home-screen apps to refresh their offline copy, bump `CACHE` in `sw.js`.
