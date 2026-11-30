@@ -238,8 +238,8 @@ function appLink() {
   if (!/^https?:$/.test(protocol) || ['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(hostname)) return '';
   return location.origin + location.pathname;
 }
-function threemaUrl(text) {
-  const id = store.settings.partnerId;
+// With an id the chat is pre-selected; without one Threema lets you pick any chat or group.
+function threemaUrl(text, id) {
   return 'https://threema.id/compose?' + (id ? 'id=' + encodeURIComponent(id) + '&' : '') +
     'text=' + encodeURIComponent(text);
 }
@@ -397,6 +397,7 @@ function renderSummary() {
   const any = hasAnswers(a);
   const id = store.settings.partnerId;
   const doShare = () => navigator.share({ text: msg }).then(() => { record(); toast('Sent ✓'); render(); }).catch(() => {});
+  const openedThreema = () => { record(); toast('Opening Threema…'); setTimeout(render, 0); };
   const doCopy = () => copy(msg).then((ok) => { if (ok) { record(); toast('Copied ✓'); render(); } else toast('Could not copy'); });
   return [
     h('div', { class: 'bar' },
@@ -415,9 +416,11 @@ function renderSummary() {
           notes.map((n) => h('span', { class: 'sub' }, n))));
     })),
     h('div', { class: 'stack', style: 'margin-top:20px' },
-      any && h('a', { class: 'btn primary big wide', href: threemaUrl(msg), target: '_blank', rel: 'noopener',
-        onclick: () => { record(); toast('Opening Threema…'); setTimeout(render, 0); } },
-        id ? `Send in Threema → ${id}` : 'Open in Threema'),
+      any && h('a', { class: 'btn primary big wide', href: threemaUrl(msg, id), target: '_blank', rel: 'noopener',
+        onclick: openedThreema },
+        id ? `Send in Threema → ${id}` : 'Open in Threema (choose chat)'),
+      any && id && h('a', { class: 'btn wide', href: threemaUrl(msg, ''), target: '_blank', rel: 'noopener',
+        onclick: openedThreema }, 'Open in Threema (choose chat)'),
       any && 'share' in navigator && h('button', { class: 'wide', onclick: doShare }, 'Share…'),
       any && h('button', { class: 'wide', onclick: doCopy }, 'Copy text'),
       h('button', { class: 'ghost wide', onclick: () => { reset(); go('home'); } }, s.recorded ? 'Done ✓' : 'Cancel')),

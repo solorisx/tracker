@@ -9,6 +9,7 @@ A tiny emoji mood check-in for two people. You answer up to seven questions with
    Every question can be skipped. Instead of an emoji you can tap **✏️ In my own words instead** and type a short answer; it replaces the emoji for that question. "＋ add a word" on the *Day* question adds optional 👍/👎 notes.
 3. On the summary, tap a line to change it, then:
    - **Send in Threema → ID** opens Threema with the message ready for your partner
+   - **Open in Threema (choose chat)** opens Threema with the message and lets you pick any chat, **including a group**. Threema links can only pre-select a person, not a group.
    - **Share…** opens the phone's share sheet
    - **Copy text** copies the message to paste anywhere
 
