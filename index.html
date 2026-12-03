@@ -338,7 +338,7 @@ function formatWhen(ts) {
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) +
     ', ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
-function buildMessage(qn, a, ts) {
+function buildMessage(qn, a, ts, share) {
   const name = store.settings.name.trim();
   const lines = [`${qn.icon || '🫶'} ${name ? name + '’s ' + qn.title : qnTitle(qn)} · ${formatWhen(ts)}`];
   for (const q of qn.questions) {
@@ -348,21 +348,26 @@ function buildMessage(qn, a, ts) {
     for (const [e, n] of notes) lines.push(`   ${e} ${n}`);
   }
   lines.push('', qn.closing || 'How about you? 🙂');
-  const link = appLink(qn);
+  const link = appLink(qn, share);
   if (link) lines.push(link);
+  if (link && share) lines.push(`🔑 Passphrase to add the questions: ${share.pass}`);
   return lines.join('\n');
 }
 function hasAnswers(qn, a) {
   return qn.questions.some((q) => answerText(q, a) || noteTexts(q, a).length);
 }
 // Link back to this page so the partner can answer — only when hosted (not localhost / file).
-// For a custom questionnaire it is a setup link, so the partner gets the same questions
-// (or, if they already have them, lands straight on that tab).
-function appLink(qn) {
+// For a custom questionnaire it names the questionnaire by id (no questions in it), unless
+// `share` is given: then it is the encrypted setup link, sent together with its passphrase.
+function isHosted() {
   const { protocol, hostname } = location;
-  if (!/^https?:$/.test(protocol) || ['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(hostname)) return '';
+  return /^https?:$/.test(protocol) && !['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(hostname);
+}
+function appLink(qn, share) {
+  if (!isHosted()) return '';
   if (!qn || qn.id === 'default') return location.origin + location.pathname;
-  return linkCache.get(qn.id) || setupLink(qn);
+  if (share) return share.link;
+  return location.origin + location.pathname + '#open=' + encodeURIComponent(qn.id);
 }
 // With an id the chat is pre-selected; without one Threema lets you pick any chat or group.
 function threemaUrl(text, id) {
@@ -370,10 +375,13 @@ function threemaUrl(text, id) {
     'text=' + encodeURIComponent(text);
 }
 
-/* ---------- Setup links: the whole questionnaire in the URL fragment (never sent to the server) ---------- */
-// Compressed links ("#setup=z.…") are about a third as long, so they fit in a chat message.
-// Plain base64 is the fallback for browsers without CompressionStream, and is still accepted.
+/* ---------- Questionnaire links (the part after # stays in the browser; it is never sent to the server) ---------- */
+// #open=<id>       names a questionnaire; opens it if the partner already has it. Contains no questions.
+// #setup=e.<data>  the whole questionnaire, compressed and encrypted with AES-GCM. The key comes from a
+//                  generated passphrase (PBKDF2), which travels next to the link and must be typed in.
+// #setup=z.<data> and #setup=<data> are older unencrypted links; they are still accepted.
 const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+const canCrypt = typeof crypto !== 'undefined' && !!crypto.subtle;
 async function pipeBytes(bytes, stream) {
   return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 }
@@ -388,24 +396,74 @@ function b64urlToBytes(s) {
   return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 }
 function linkBase() { return location.href.split('#')[0]; }
-function setupLink(cfg) {
-  return linkBase() + '#setup=' + bytesToB64url(new TextEncoder().encode(JSON.stringify(cfg)));
+
+// Passphrase: 3 groups of 4 from an alphabet without look-alikes (≈59 bits), e.g. "k7m2-x9qp-4hzt".
+const PASS_CHARS = 'abcdefghjkmnpqrstuvwxyz23456789';
+function newPassphrase() {
+  const r = crypto.getRandomValues(new Uint32Array(12));
+  const c = [...r].map((n) => PASS_CHARS[n % PASS_CHARS.length]).join('');
+  return `${c.slice(0, 4)}-${c.slice(4, 8)}-${c.slice(8)}`;
 }
-async function zipSetupLink(cfg) {
-  if (!canZip) return setupLink(cfg);
-  const bytes = await pipeBytes(new TextEncoder().encode(JSON.stringify(cfg)), new CompressionStream('deflate-raw'));
-  return linkBase() + '#setup=z.' + bytesToB64url(bytes);
+// Accepts the passphrase typed loosely, or a whole pasted message containing it.
+function findPassphrase(text) {
+  const t = String(text || '').toLowerCase();
+  const m = /🔑[^\n]*?([a-z0-9]{4})[-\s]?([a-z0-9]{4})[-\s]?([a-z0-9]{4})/.exec(t) ||
+    /^\s*([a-z0-9]{4})[-\s]*([a-z0-9]{4})[-\s]*([a-z0-9]{4})\s*$/.exec(t);
+  return m ? `${m[1]}-${m[2]}-${m[3]}` : '';
 }
-const linkCache = new Map();  // questionnaire id → compressed setup link (buildMessage is synchronous)
-async function refreshLinks() {
-  for (const cfg of store.custom) {
-    try { linkCache.set(cfg.id, await zipSetupLink(cfg)); } catch (_) { linkCache.delete(cfg.id); }
+async function deriveKey(pass, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pass), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 250000 },
+    base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+// Layout: [version 1][zipped 0|1][salt 16][iv 12][ciphertext]; the first two bytes are authenticated too.
+async function encryptConfig(cfg) {
+  let plain = new TextEncoder().encode(JSON.stringify(cfg));
+  if (canZip) plain = await pipeBytes(plain, new CompressionStream('deflate-raw'));
+  const head = new Uint8Array([1, canZip ? 1 : 0]);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const pass = newPassphrase();
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: head },
+    await deriveKey(pass, salt), plain));
+  const out = new Uint8Array(2 + 16 + 12 + ct.length);
+  out.set(head); out.set(salt, 2); out.set(iv, 18); out.set(ct, 30);
+  return { link: linkBase() + '#setup=e.' + bytesToB64url(out), pass };
+}
+async function decryptConfig(bytes, pass) {
+  if (bytes.length < 31 || bytes[0] !== 1) throw new Error('damaged');
+  const head = bytes.slice(0, 2);
+  let plain;
+  try {
+    plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(18, 30), additionalData: head },
+      await deriveKey(pass, bytes.slice(2, 18)), bytes.slice(30)));
+  } catch (_) { throw new Error('wrong'); }
+  if (head[1]) plain = await pipeBytes(plain, new DecompressionStream('deflate-raw'));
+  return normalizeConfig(JSON.parse(new TextDecoder().decode(plain)));
+}
+// One encrypted link + passphrase per questionnaire per visit, prepared ahead so buttons can use it at once.
+const shares = new Map();      // id → Promise<{link, pass}>
+const sharesReady = new Map(); // id → {link, pass}
+function getShare(cfg) {
+  if (!canCrypt) return Promise.reject(new Error('no crypto'));
+  if (!shares.has(cfg.id)) {
+    shares.set(cfg.id, encryptConfig(cfg).then((sh) => { sharesReady.set(cfg.id, sh); return sh; }));
   }
+  return shares.get(cfg.id);
 }
-async function readSetupHash() {
-  const m = /^#setup=(z\.)?([A-Za-z0-9_-]+)$/.exec(location.hash);
-  if (!m) return null;
+function warmShares() { store.custom.forEach((cfg) => getShare(cfg).catch(() => {})); }
+function shareText(sh) { return `${sh.link}\n🔑 Passphrase: ${sh.pass}`; }
+
+async function readHash() {
+  const open = /^#open=([A-Za-z0-9_-]+)$/.exec(location.hash);
+  const m = /^#setup=(e\.|z\.)?([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (!open && !m) return null;
   history.replaceState(null, '', location.pathname + location.search);
+  if (open) return { open: open[1] };
+  if (m[1] === 'e.') {
+    if (!canCrypt) return { error: 'This browser cannot decrypt questionnaire links. Ask for the questionnaire file instead.' };
+    try { return { locked: b64urlToBytes(m[2]) }; } catch (_) { return { error: 'The setup link is damaged or incomplete.' }; }
+  }
   if (m[1] && !canZip) return { error: 'This browser is too old to open compressed setup links. Ask for the questionnaire file instead.' };
   let raw;
   try {
@@ -422,14 +480,15 @@ function addConfig(cfg) {
   if (i >= 0) store.custom[i] = cfg; else store.custom.push(cfg);
   store.settings.activeId = cfg.id;
   persist();
-  refreshLinks();
+  shares.delete(cfg.id); sharesReady.delete(cfg.id);
+  getShare(cfg).catch(() => {});
 }
 
 /* ---------- State & navigation ---------- */
 let s;
 function reset() {
   s = { screen: 'home', qn: active(), answers: {}, flow: [], step: 0, editing: false, notesOpen: false, ownOpen: false,
-    recorded: false, ts: Date.now(), viewing: null, pending: null };
+    recorded: false, ts: Date.now(), viewing: null, pending: null, includeQn: false, share: null };
 }
 function go(screen) { s.screen = screen; render(); }
 function start(ids) {
@@ -608,8 +667,24 @@ function renderQuestion() {
 function renderSummary() {
   const qn = s.qn;
   const a = s.answers;
-  const msg = buildMessage(qn, a, s.ts);
+  const offerQn = qn.id !== 'default' && isHosted();
+  const preparing = s.includeQn && !s.share;
+  const msg = buildMessage(qn, a, s.ts, s.includeQn ? s.share : null);
   const any = hasAnswers(qn, a);
+  const ready = any && !preparing;
+  const toggleQn = (ev) => {
+    s.includeQn = ev.target.checked;
+    if (s.includeQn && !s.share) {
+      s.share = sharesReady.get(qn.id) || null;
+      if (!s.share) {
+        getShare(qn).then((sh) => { s.share = sh; render(); },
+          () => { s.includeQn = false; toast('Could not encrypt the questionnaire'); render(); });
+      }
+    }
+    render();
+  };
+  const qnBox = h('input', { type: 'checkbox', onchange: toggleQn, disabled: !canCrypt });
+  qnBox.checked = s.includeQn;
   const id = store.settings.partnerId;
   const doShare = () => navigator.share({ text: msg }).then(() => { record(); toast('Sent ✓'); render(); }).catch(() => {});
   const openedThreema = () => { record(); toast('Opening Threema…'); setTimeout(render, 0); };
@@ -628,14 +703,22 @@ function renderSummary() {
         h('span', { class: 'grow' }, t || (notes.length ? '' : '＋ add'),
           notes.map((n) => h('span', { class: 'sub' }, n))));
     })),
+    offerQn && any && h('div', { style: 'margin-top:16px' },
+      h('label', { class: 'check' }, qnBox, 'Include the questionnaire'),
+      h('p', { class: 'muted' }, !canCrypt
+        ? 'This browser cannot encrypt, so the questions can only be shared as a file.'
+        : s.includeQn
+          ? 'Adds an encrypted link to the questions and its passphrase, for someone who doesn’t have them yet.'
+          : `The link only names “${qn.id}”. It works if they already have this questionnaire.`)),
+    preparing && h('p', { class: 'muted' }, 'Encrypting…'),
     h('div', { class: 'stack', style: 'margin-top:20px' },
-      any && h('a', { class: 'btn primary big wide', href: threemaUrl(msg, id), target: '_blank', rel: 'noopener',
+      ready && h('a', { class: 'btn primary big wide', href: threemaUrl(msg, id), target: '_blank', rel: 'noopener',
         onclick: openedThreema },
         id ? `Send in Threema → ${id}` : 'Open in Threema (choose chat)'),
-      any && id && h('a', { class: 'btn wide', href: threemaUrl(msg, ''), target: '_blank', rel: 'noopener',
+      ready && id && h('a', { class: 'btn wide', href: threemaUrl(msg, ''), target: '_blank', rel: 'noopener',
         onclick: openedThreema }, 'Open in Threema (choose chat)'),
-      any && 'share' in navigator && h('button', { class: 'wide', onclick: doShare }, 'Share…'),
-      any && h('button', { class: 'wide', onclick: doCopy }, 'Copy text'),
+      ready && 'share' in navigator && h('button', { class: 'wide', onclick: doShare }, 'Share…'),
+      ready && h('button', { class: 'wide', onclick: doCopy }, 'Copy text'),
       h('button', { class: 'ghost wide', onclick: () => { reset(); go('home'); } }, s.recorded ? 'Done ✓' : 'Cancel')),
   ];
 }
@@ -700,10 +783,15 @@ function renderManage() {
           h('div', { class: 'muted' }, `${cfg.questions.length} question${cfg.questions.length === 1 ? '' : 's'}`),
           h('div', { class: 'actions' },
             h('button', { onclick: () => download(`${cfg.id}.checkin.json`, cfg) }, 'Export'),
-            h('button', { onclick: () => copy(linkCache.get(cfg.id) || setupLink(cfg)).then((ok) => toast(ok ? 'Setup link copied ✓' : 'Could not copy')) }, 'Copy setup link'),
+            canCrypt && h('button', { onclick: () => {
+              const done = (ok) => toast(ok ? 'Link + passphrase copied ✓' : 'Could not copy');
+              const ready = sharesReady.get(cfg.id);
+              if (ready) copy(shareText(ready)).then(done);
+              else getShare(cfg).then((sh) => copy(shareText(sh))).then(done, () => done(false));
+            } }, 'Copy setup link'),
             h('button', { onclick: () => remove(cfg) }, 'Remove'))))),
       store.custom.length > 0 && h('p', { class: 'muted' },
-        'A setup link carries the whole questionnaire. Opening it on another phone adds it there. Anyone who sees the link can read the questions.')),
+        'A setup link carries the whole questionnaire, encrypted. It is copied together with its passphrase: whoever has both can add it. For more privacy, send the passphrase another way.')),
     h('section', { class: 'stack' },
       h('h2', {}, 'Add one'),
       h('p', { class: 'muted' }, 'Pick a questionnaire file (.checkin.json) or paste its contents. It is stored only in this browser.'),
@@ -722,6 +810,33 @@ function renderManage() {
 function renderSetup() {
   const p = s.pending || {};
   const done = () => { s.pending = null; reset(); go('home'); };
+  if (p.missing) {
+    return [
+      h('h1', { tabindex: '-1' }, 'You don’t have this questionnaire yet'),
+      h('p', {}, `The link points to “${p.missing}”. Ask for a check-in sent with “Include the questionnaire” ticked, or for the questionnaire file.`),
+      h('button', { class: 'wide', onclick: done }, 'OK'),
+    ];
+  }
+  if (p.locked && !p.cfg) {
+    const err = h('p', { class: 'err', role: 'alert' });
+    const passIn = h('input', { type: 'text', placeholder: 'xxxx-xxxx-xxxx', 'aria-label': 'Passphrase',
+      autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', oninput: () => { err.textContent = ''; } });
+    const unlock = () => {
+      const pass = findPassphrase(passIn.value);
+      if (!pass) { err.textContent = 'That doesn’t look like a passphrase (12 letters/digits, e.g. k7m2-x9qp-4hzt).'; return; }
+      err.textContent = 'Unlocking…';
+      decryptConfig(p.locked, pass).then((cfg) => { s.pending = { cfg }; showPending(); },
+        (e) => { err.textContent = e.message === 'wrong' ? 'Wrong passphrase.' : 'The setup link is damaged or incomplete.'; });
+    };
+    return [
+      h('h1', { tabindex: '-1' }, '🔒 Encrypted questionnaire'),
+      h('p', { class: 'muted' }, 'Enter the passphrase from the message (the line with 🔑). You can also paste the whole message.'),
+      h('form', { class: 'stack', onsubmit: (ev) => { ev.preventDefault(); unlock(); } },
+        passIn, err,
+        h('button', { class: 'primary big wide', type: 'submit' }, 'Unlock')),
+      h('button', { class: 'ghost wide', style: 'margin-top:12px', onclick: done }, 'Cancel'),
+    ];
+  }
   if (!p.cfg) {
     return [
       h('h1', { tabindex: '-1' }, 'Could not add questionnaire'),
@@ -734,7 +849,7 @@ function renderSetup() {
     h('h1', { tabindex: '-1' }, `Add ${qnName(p.cfg)}?`),
     h('p', { class: 'muted' }, existing
       ? `This replaces your current “${existing.title}”. Your saved check-ins stay.`
-      : `A setup link with ${p.cfg.questions.length} questions. It is stored only in this browser.`),
+      : `${p.cfg.questions.length} questions. It is stored only in this browser.`),
     h('div', { class: 'card' }, h('div', { class: 'item' },
       h('ul', { class: 'plain' }, p.cfg.questions.map((q) => h('li', {}, q.prompt))))),
     h('div', { class: 'stack', style: 'margin-top:20px' },
@@ -804,27 +919,33 @@ function render() {
   }
 }
 
-async function openSetupFromHash() {
-  const pending = await readSetupHash();
-  if (!pending) return false;
-  const have = pending.cfg && store.custom.find((c) => c.id === pending.cfg.id);
-  if (have && JSON.stringify(have) === JSON.stringify(pending.cfg)) {
-    // Already have exactly this one (e.g. tapped the link under a partner's check-in): just open it.
+// After reading a link: open the questionnaire if we already have exactly it, otherwise ask.
+function showPending() {
+  const p = s.pending;
+  const id = p.open || (p.cfg && p.cfg.id);
+  const have = id && store.custom.find((c) => c.id === id);
+  if (have && (p.open || JSON.stringify(have) === JSON.stringify(p.cfg))) {
     store.settings.activeId = have.id;
     persist();
     reset();
-    go('home');
-    return true;
+    return go('home');
   }
+  if (p.open) s.pending = { missing: p.open };
+  go('setup');
+}
+async function openFromHash() {
+  const pending = await readHash();
+  if (!pending) return false;
   reset();
   s.pending = pending;
-  go('setup');
+  showPending();
   return true;
 }
-window.addEventListener('hashchange', () => { openSetupFromHash(); });
+window.addEventListener('hashchange', () => { openFromHash(); });
 
 reset();
-refreshLinks().then(openSetupFromHash).then((opened) => { if (!opened) render(); });
+warmShares();
+openFromHash().then((opened) => { if (!opened) render(); });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

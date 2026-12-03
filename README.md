@@ -29,7 +29,7 @@ How about you? 🙂
 https://your-host.example/
 ```
 
-When the page is hosted, the message ends with a link back to it so your partner can check in too. On `localhost` or when opened as a file, there's no link. For a custom questionnaire (see below) that link is its setup link. If your partner doesn't have the questionnaire yet, tapping the link offers to add it. If they already have the same version, it opens straight on that tab, so they can answer with the same questions.
+When the page is hosted, the message ends with a link back to it so your partner can check in too. On `localhost` or when opened as a file, there's no link. For a custom questionnaire (see below) the link only names it, like `…/#open=intimacy`, and opens that tab if your partner already has it. To send the questions themselves, tick **Include the questionnaire** on the summary screen (off by default). The message then ends with an encrypted link and a passphrase line (`🔑 Passphrase to add the questions: k7m2-x9qp-4hzt`). Your partner taps the link and types the passphrase, or pastes the whole message.
 
 Each of you sets it up on your own phone with the *other's* Threema ID.
 
@@ -58,7 +58,9 @@ Besides the built-in check-in you can add your own questionnaires without changi
 **Adding one:** tap **＋** in the top navigation, then **Choose file…** or paste the JSON and tap **Add from pasted text**. The questionnaire is stored only in that browser's `localStorage`. To add it on another phone, use one of these:
 
 - copy the file over and import it there, or
-- tap **Copy setup link** on the ＋ screen and open that link on the other phone. The link carries the whole questionnaire in the part after `#`, which browsers never send to the server. But if you paste it into a chat, the questions are readable in that chat. The same goes for every check-in you send from a custom questionnaire, because its message ends with that link.
+- tap **Copy setup link** on the ＋ screen. It copies an encrypted link plus its passphrase. Opening the link on the other phone asks for the passphrase, then shows the questions before adding them.
+
+**How the encryption works:** the questionnaire is compressed and encrypted with AES-256-GCM. The key is derived from a random 12-character passphrase (about 59 bits) with PBKDF2-SHA-256 and 250,000 rounds. All of this happens in the browser, and the part after `#` never reaches the server. A new passphrase is generated each time the app is opened. When link and passphrase travel in the same message, anyone who can read that message can open it. The encryption keeps the questions out of places where the link turns up without the message, such as browser history or link previews. It does not help with the Threema button: that puts the whole message, passphrase included, into a `threema.id` web address. On a phone with Threema installed the app usually catches it, but if a browser opens it instead, Threema's server receives the message. **Share…** and **Copy text** avoid that. For more privacy, send the passphrase another way.
 
 From the ＋ screen you can also **Export** a questionnaire, **Remove** it (optionally with its saved check-ins), and **Download template**, which gives you the built-in questions as a file to start from.
 
