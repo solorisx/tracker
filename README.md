@@ -29,7 +29,7 @@ How about you? 🙂
 https://your-host.example/
 ```
 
-When the page is hosted, the message ends with a link back to it so your partner can check in too. On `localhost` or when opened as a file, there's no link.
+When the page is hosted, the message ends with a link back to it so your partner can check in too. On `localhost` or when opened as a file, there's no link. For a custom questionnaire (see below) that link is its setup link. If your partner doesn't have the questionnaire yet, tapping the link offers to add it. If they already have the same version, it opens straight on that tab, so they can answer with the same questions.
 
 Each of you sets it up on your own phone with the *other's* Threema ID.
 
@@ -41,7 +41,7 @@ Settings and the optional history (the "Recent" strip) are stored only in the br
 
 ## Deploy
 
-All files are static: `index.html`, `manifest.webmanifest`, `sw.js`, icons.
+All files are static: `index.html`, `manifest.webmanifest`, `sw.js`, icons. Nothing in `private/` is needed.
 
 - **GitHub Pages:** Repo → Settings → Pages → *Deploy from a branch* → pick the branch and `/ (root)`. Pages on a private repo needs a paid GitHub plan; otherwise make the repo public or use one of the options below.
 - **Netlify Drop / Cloudflare Pages:** drag the folder onto <https://app.netlify.com/drop>, or create a Cloudflare Pages project. You get an HTTPS URL in a minute.
@@ -49,6 +49,54 @@ All files are static: `index.html`, `manifest.webmanifest`, `sw.js`, icons.
 
 ## Changing the questions
 
-The questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields on *Day*). Every question automatically offers the ✏️ own-words alternative. `QUICK` lists the questions used by the low-energy button.
+The built-in questions are a single `QUESTIONS` array at the top of the `<script>` in `index.html`. Each entry has an `id`, a `prompt`, a `label` (used in the message) and `options` as `[emoji, label]` pairs. Optional flags: `scale` (draws ●○○ in the message), `multi` (pick several) and `notes` (the optional 👍/👎 text fields on *Day*). Every question automatically offers the ✏️ own-words alternative. `QUICK` lists the questions used by the low-energy button.
+
+## Custom questionnaires
+
+Besides the built-in check-in you can add your own questionnaires without changing the code. Each one is a small JSON file (`*.checkin.json`). Once added, it gets its own tab in the navigation at the top of the home screen. It is filled in, summarised and sent exactly like the built-in one, and has its own *Recent* strip.
+
+**Adding one:** tap **＋** in the top navigation, then **Choose file…** or paste the JSON and tap **Add from pasted text**. The questionnaire is stored only in that browser's `localStorage`. To add it on another phone, use one of these:
+
+- copy the file over and import it there, or
+- tap **Copy setup link** on the ＋ screen and open that link on the other phone. The link carries the whole questionnaire in the part after `#`, which browsers never send to the server. But if you paste it into a chat, the questions are readable in that chat. The same goes for every check-in you send from a custom questionnaire, because its message ends with that link.
+
+From the ＋ screen you can also **Export** a questionnaire, **Remove** it (optionally with its saved check-ins), and **Download template**, which gives you the built-in questions as a file to start from.
+
+**Format:**
+
+```json
+{
+  "format": "checkin/1",
+  "id": "evening",
+  "title": "evening check-in",
+  "icon": "🌙",
+  "heading": "How was today?",
+  "closing": "Your turn 🙂",
+  "quick": ["mood"],
+  "quickLabel": "⚡ Just the mood",
+  "questions": [
+    { "id": "mood", "prompt": "How do I feel?", "label": "Feeling",
+      "options": [["😌", "calm"], ["😩", "drained"]] },
+    { "id": "energy", "prompt": "Energy?", "label": "Energy", "scale": true,
+      "options": [["🪫", "empty"], ["😐", "okay"], ["⚡", "full"]] },
+    { "id": "limits", "prompt": "Anything to watch out for?", "label": "Watch out", "multi": true,
+      "notes": [["🛑", "Anything else?"]],
+      "options": [["😴", "tired"], ["🤕", "sore"]] },
+    { "id": "wish", "prompt": "Something I want to tell you", "label": "Wish" }
+  ]
+}
+```
+
+- Required: `title`, and `questions`, each with `id` and `prompt`. `label` defaults to the prompt.
+- `id` (letters, digits, `-`, `_`) identifies the questionnaire. If you leave it out, it is made from the title. Importing a file with the same `id` replaces the old version, and your saved check-ins stay.
+- `title` appears in the tab and in the message ("Sam’s evening check-in"). `icon`, `heading` (home screen title), `closing` (last line of the message), `quick` and `quickLabel` (the low-energy button) are optional.
+- Question flags work as for the built-in questions. `notes` can be `true` (👍/👎) or a list of 1–3 `[emoji, placeholder]` pairs. A question without `options` is text-only.
+- If the file has a mistake, the import shows every problem it found.
+
+### Keeping personal questionnaires private
+
+`private/` and `*.private.checkin.json` are in `.gitignore`. Keep personal questionnaires there, for example the included `private/intimacy.checkin.json` (it exists only on your machine). Import them on your phone and never commit or deploy them.
+
+⚠️ **Netlify Drop / dragging the folder** uploads everything in it, including `private/`, and makes it public. Deploy only the files listed under *Deploy*, or move `private/` out first. GitHub Pages is safe because ignored files never reach the repo.
 
 If you change files and want installed home-screen apps to refresh their offline copy, bump `CACHE` in `sw.js`.

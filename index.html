@@ -120,6 +120,22 @@
   .toast.show { opacity: 1; }
   section + section { margin-top: 28px; }
   h2 { font-size: 1.05rem; margin: 0 0 10px; }
+  .tabs { display: flex; gap: 6px; overflow-x: auto; flex: 1; scrollbar-width: none; padding: 4px 2px; }
+  .tabs::-webkit-scrollbar { display: none; }
+  .tab { min-height: 40px; padding: 6px 14px; border-radius: 999px; white-space: nowrap; font-size: .95rem; flex: none; }
+  .tab[aria-current="page"] { background: var(--selected); border-color: var(--accent); font-weight: 600; }
+  textarea {
+    font: .9rem/1.4 ui-monospace, monospace; color: var(--text); background: var(--card);
+    border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; width: 100%; min-height: 120px; resize: vertical;
+  }
+  textarea:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  .item { padding: 10px 12px; }
+  .item + .item { border-top: 1px solid var(--line); }
+  .item .t { font-weight: 600; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  .actions button { min-height: 44px; padding: 8px 14px; font-size: .95rem; }
+  .err { white-space: pre-line; }
+  ul.plain { margin: 0; padding-left: 1.2em; }
 </style>
 </head>
 <body>
@@ -130,7 +146,7 @@
 <script>
 'use strict';
 
-/* ---------- Questions (edit here to add / change / translate) ---------- */
+/* ---------- Built-in questions (edit here to add / change / translate) ---------- */
 const QUESTIONS = [
   { id: 'mood', prompt: 'How do I feel?', label: 'Feeling', options: [
     ['😊', 'happy'], ['😌', 'calm'], ['🌱', 'hopeful'], ['😩', 'drained'], ['😰', 'anxious'],
@@ -151,21 +167,120 @@ const QUESTIONS = [
     ['❤️', 'close'], ['🙂', 'good'], ['😶', 'a bit distant'], ['💢', 'tension'], ['🤷', 'not sure'] ] },
 ];
 const QUICK = ['mood', 'need'];
-const byId = Object.fromEntries(QUESTIONS.map((q) => [q.id, q]));
+const DEFAULT = {
+  id: 'default', title: 'check-in', icon: '🫶', heading: 'Hey 🫶 How are you?',
+  closing: 'How about you? 🙂', quick: QUICK, questions: QUESTIONS,
+};
+// `notes: true` means these two optional text fields; a questionnaire file can give its own [emoji, placeholder] pairs.
+const DEFAULT_NOTES = [['👍', 'What went well? (optional)'], ['👎', 'What felt heavy? (optional)']];
+function notesOf(q) { return q.notes === true ? DEFAULT_NOTES : (q.notes || []); }
+function optionsOf(q) { return q.options || []; }
+
+/* ---------- Custom questionnaires (portable JSON config) ---------- */
+const FORMAT = 'checkin/1';
+function slug(t) {
+  return t.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+}
+// Checks a parsed questionnaire file and returns a clean copy; throws an Error listing every problem.
+function normalizeConfig(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Not a questionnaire: expected a JSON object.');
+  const errs = [];
+  const str = (v) => (typeof v === 'string' ? v.trim() : '');
+  const isPair = (p) => Array.isArray(p) && p.length === 2 && str(p[0]) && str(p[1]);
+  const title = str(raw.title);
+  if (!title) errs.push('“title” is missing.');
+  const id = str(raw.id) || slug(title);
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/.test(id)) errs.push('“id” may only use letters, digits, “-” and “_” (max 40).');
+  if (id === 'default') errs.push('The id “default” is reserved for the built-in check-in.');
+  if (!Array.isArray(raw.questions) || !raw.questions.length) errs.push('“questions” must be a non-empty list.');
+  const seen = new Set();
+  const questions = (Array.isArray(raw.questions) ? raw.questions : []).map((q, i) => {
+    const where = `Question ${i + 1}`;
+    if (!q || typeof q !== 'object') { errs.push(`${where} is not an object.`); return null; }
+    const out = { id: str(q.id), prompt: str(q.prompt), label: str(q.label) || str(q.prompt) };
+    if (!out.id) errs.push(`${where}: “id” is missing.`);
+    else if (seen.has(out.id)) errs.push(`${where}: id “${out.id}” is used twice.`);
+    seen.add(out.id);
+    if (!out.prompt) errs.push(`${where}: “prompt” is missing.`);
+    if (q.options != null) {
+      if (!Array.isArray(q.options) || !q.options.every(isPair)) errs.push(`${where}: “options” must be a list of ["emoji", "label"] pairs.`);
+      else if (q.options.length) out.options = q.options.map(([e, l]) => [e.trim(), l.trim()]);
+    }
+    if (q.multi) out.multi = true;
+    if (q.scale) {
+      if (q.multi || !out.options || out.options.length < 2) errs.push(`${where}: “scale” needs at least 2 options and no “multi”.`);
+      out.scale = true;
+    }
+    if (q.notes === true) out.notes = true;
+    else if (q.notes) {
+      if (!Array.isArray(q.notes) || !q.notes.length || q.notes.length > 3 || !q.notes.every(isPair)) {
+        errs.push(`${where}: “notes” must be true or a list of 1–3 ["emoji", "placeholder"] pairs.`);
+      } else out.notes = q.notes.map(([e, l]) => [e.trim(), l.trim()]);
+    }
+    return out;
+  }).filter(Boolean);
+  let quick = [];
+  if (raw.quick != null) {
+    if (!Array.isArray(raw.quick)) errs.push('“quick” must be a list of question ids.');
+    else {
+      quick = raw.quick.map(str);
+      const unknown = quick.filter((x) => !seen.has(x));
+      if (unknown.length) errs.push(`“quick” names unknown question ids: ${unknown.join(', ')}.`);
+    }
+  }
+  if (errs.length) throw new Error(errs.join('\n'));
+  const cfg = { format: FORMAT, id, title, questions };
+  for (const k of ['icon', 'heading', 'closing', 'quickLabel']) if (str(raw[k])) cfg[k] = str(raw[k]);
+  if (quick.length) cfg.quick = quick;
+  return cfg;
+}
+function parseConfig(text) {
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { throw new Error('This is not valid JSON: ' + e.message); }
+  return normalizeConfig(raw);
+}
+// The built-in check-in as a file you can start your own from.
+function templateConfig() {
+  const { id, ...rest } = DEFAULT;
+  return Object.assign({ format: FORMAT, id: 'my-check-in' }, rest, { title: 'custom check-in' });
+}
 
 /* ---------- Storage (local only; everything works without it) ---------- */
 const KEY = 'checkin.v1';
+// Older versions kept the Day notes as dayGood / dayBad.
+function migrateAnswers(a) {
+  if (a && (a.dayGood != null || a.dayBad != null)) {
+    a.notes = a.notes || {};
+    a.notes.day = [a.dayGood || '', a.dayBad || ''];
+    delete a.dayGood; delete a.dayBad;
+  }
+  return a;
+}
 const store = (() => {
   let raw = {};
   try { raw = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (_) {}
+  const history = Array.isArray(raw.history) ? raw.history : [];
+  history.forEach((e) => migrateAnswers(e.a));
+  const custom = [];
+  for (const c of Array.isArray(raw.custom) ? raw.custom : []) {
+    try { custom.push(normalizeConfig(c)); } catch (_) {}
+  }
   return {
-    settings: Object.assign({ name: '', partnerId: '', keepHistory: true }, raw.settings || {}),
-    history: Array.isArray(raw.history) ? raw.history : [],
+    settings: Object.assign({ name: '', partnerId: '', keepHistory: true, activeId: 'default' }, raw.settings || {}),
+    history,
+    custom,
   };
 })();
 function persist() {
   try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (_) {}
 }
+function allQn() { return [DEFAULT, ...store.custom]; }
+function qnById(id) { return allQn().find((x) => x.id === (id || 'default')) || null; }
+function active() { return qnById(store.settings.activeId) || DEFAULT; }
+function questionOf(qn, id) { return qn.questions.find((q) => q.id === id); }
+function qnTitle(qn) { return qn.title.charAt(0).toUpperCase() + qn.title.slice(1); }
+function qnName(qn) { return `${qn.icon || '🫶'} ${qnTitle(qn)}`; }
+function entriesOf(qn) { return store.history.filter((e) => (e.q || 'default') === qn.id); }
 
 /* ---------- Tiny DOM helper ---------- */
 function h(tag, attrs, ...kids) {
@@ -191,12 +306,23 @@ function toast(text) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => t.classList.remove('show'), 1800);
 }
+function download(filename, data) {
+  const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = h('a', { href: url, download: filename });
+  document.body.append(link); link.click(); link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 /* ---------- Message ---------- */
 function ownText(q, a) { return ((a.own && a.own[q.id]) || '').trim(); }
+function noteTexts(q, a) {
+  const vals = (a.notes && a.notes[q.id]) || [];
+  return notesOf(q).map(([e], i) => [e, (vals[i] || '').trim()]).filter(([, t]) => t);
+}
 function answerText(q, a) {
   const own = ownText(q, a);
-  if (own) return '✏️ ' + own;
+  if (own) return optionsOf(q).length ? '✏️ ' + own : own;
   const v = a[q.id];
   if (v == null || (Array.isArray(v) && !v.length)) return '';
   if (q.multi) return v.map((i) => q.options[i].join(' ')).join(', ');
@@ -212,31 +338,31 @@ function formatWhen(ts) {
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }) +
     ', ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 }
-function buildMessage(a, ts) {
+function buildMessage(qn, a, ts) {
   const name = store.settings.name.trim();
-  const lines = [`🫶 ${name ? name + '’s check-in' : 'Check-in'} · ${formatWhen(ts)}`];
-  for (const q of QUESTIONS) {
+  const lines = [`${qn.icon || '🫶'} ${name ? name + '’s ' + qn.title : qnTitle(qn)} · ${formatWhen(ts)}`];
+  for (const q of qn.questions) {
     const t = answerText(q, a);
-    const good = q.notes && (a.dayGood || '').trim();
-    const bad = q.notes && (a.dayBad || '').trim();
-    if (t || good || bad) lines.push(`${q.label}: ${t}`.trimEnd());
-    if (good) lines.push(`   👍 ${good}`);
-    if (bad) lines.push(`   👎 ${bad}`);
+    const notes = noteTexts(q, a);
+    if (t || notes.length) lines.push(`${q.label}: ${t}`.trimEnd());
+    for (const [e, n] of notes) lines.push(`   ${e} ${n}`);
   }
-  lines.push('', 'How about you? 🙂');
-  const link = appLink();
+  lines.push('', qn.closing || 'How about you? 🙂');
+  const link = appLink(qn);
   if (link) lines.push(link);
   return lines.join('\n');
 }
-function hasAnswers(a) {
-  return QUESTIONS.some((q) => answerText(q, a)) ||
-    !!((a.dayGood || '').trim() || (a.dayBad || '').trim());
+function hasAnswers(qn, a) {
+  return qn.questions.some((q) => answerText(q, a) || noteTexts(q, a).length);
 }
 // Link back to this page so the partner can answer — only when hosted (not localhost / file).
-function appLink() {
+// For a custom questionnaire it is a setup link, so the partner gets the same questions
+// (or, if they already have them, lands straight on that tab).
+function appLink(qn) {
   const { protocol, hostname } = location;
   if (!/^https?:$/.test(protocol) || ['localhost', '127.0.0.1', '[::1]', '::1', ''].includes(hostname)) return '';
-  return location.origin + location.pathname;
+  if (!qn || qn.id === 'default') return location.origin + location.pathname;
+  return linkCache.get(qn.id) || setupLink(qn);
 }
 // With an id the chat is pre-selected; without one Threema lets you pick any chat or group.
 function threemaUrl(text, id) {
@@ -244,10 +370,66 @@ function threemaUrl(text, id) {
     'text=' + encodeURIComponent(text);
 }
 
+/* ---------- Setup links: the whole questionnaire in the URL fragment (never sent to the server) ---------- */
+// Compressed links ("#setup=z.…") are about a third as long, so they fit in a chat message.
+// Plain base64 is the fallback for browsers without CompressionStream, and is still accepted.
+const canZip = typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+async function pipeBytes(bytes, stream) {
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+}
+function bytesToB64url(bytes) {
+  let bin = '';
+  bytes.forEach((b) => { bin += String.fromCharCode(b); });
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function b64urlToBytes(s) {
+  s = s.replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+function linkBase() { return location.href.split('#')[0]; }
+function setupLink(cfg) {
+  return linkBase() + '#setup=' + bytesToB64url(new TextEncoder().encode(JSON.stringify(cfg)));
+}
+async function zipSetupLink(cfg) {
+  if (!canZip) return setupLink(cfg);
+  const bytes = await pipeBytes(new TextEncoder().encode(JSON.stringify(cfg)), new CompressionStream('deflate-raw'));
+  return linkBase() + '#setup=z.' + bytesToB64url(bytes);
+}
+const linkCache = new Map();  // questionnaire id → compressed setup link (buildMessage is synchronous)
+async function refreshLinks() {
+  for (const cfg of store.custom) {
+    try { linkCache.set(cfg.id, await zipSetupLink(cfg)); } catch (_) { linkCache.delete(cfg.id); }
+  }
+}
+async function readSetupHash() {
+  const m = /^#setup=(z\.)?([A-Za-z0-9_-]+)$/.exec(location.hash);
+  if (!m) return null;
+  history.replaceState(null, '', location.pathname + location.search);
+  if (m[1] && !canZip) return { error: 'This browser is too old to open compressed setup links. Ask for the questionnaire file instead.' };
+  let raw;
+  try {
+    let bytes = b64urlToBytes(m[2]);
+    if (m[1]) bytes = await pipeBytes(bytes, new DecompressionStream('deflate-raw'));
+    raw = JSON.parse(new TextDecoder().decode(bytes));
+  } catch (_) {
+    return { error: 'The setup link is damaged or incomplete.' };
+  }
+  try { return { cfg: normalizeConfig(raw) }; } catch (e) { return { error: e.message }; }
+}
+function addConfig(cfg) {
+  const i = store.custom.findIndex((c) => c.id === cfg.id);
+  if (i >= 0) store.custom[i] = cfg; else store.custom.push(cfg);
+  store.settings.activeId = cfg.id;
+  persist();
+  refreshLinks();
+}
+
 /* ---------- State & navigation ---------- */
 let s;
 function reset() {
-  s = { screen: 'home', answers: {}, flow: [], step: 0, editing: false, notesOpen: false, ownOpen: false, recorded: false, ts: Date.now(), viewing: null };
+  s = { screen: 'home', qn: active(), answers: {}, flow: [], step: 0, editing: false, notesOpen: false, ownOpen: false,
+    recorded: false, ts: Date.now(), viewing: null, pending: null };
 }
 function go(screen) { s.screen = screen; render(); }
 function start(ids) {
@@ -273,62 +455,92 @@ function editQuestion(id) {
   if (i < 0) { s.flow.push(id); i = s.flow.length - 1; }
   s.step = i;
   s.editing = true;
-  s.notesOpen = !!(id === 'day' && (s.answers.dayGood || s.answers.dayBad));
-  s.ownOpen = !!ownText(byId[id], s.answers);
+  const q = questionOf(s.qn, id);
+  s.notesOpen = noteTexts(q, s.answers).length > 0;
+  s.ownOpen = !!ownText(q, s.answers);
   go('question');
 }
 function record() {
   if (s.recorded) return;
   s.recorded = true;
   if (!store.settings.keepHistory) return;
-  store.history.push({ ts: s.ts, a: JSON.parse(JSON.stringify(s.answers)) });
+  store.history.push({ ts: s.ts, q: s.qn.id, a: JSON.parse(JSON.stringify(s.answers)) });
   if (store.history.length > 400) store.history = store.history.slice(-400);
   persist();
 }
+function switchTo(id) {
+  store.settings.activeId = id;
+  persist();
+  reset();
+  render();
+}
 
 /* ---------- Screens ---------- */
-function entryEmoji(a) {
-  for (const id of ['mood', 'energy', 'day', 'need', 'us']) {
-    if (ownText(byId[id], a)) return '✏️';
-    const v = a[id];
-    if (v != null) return byId[id].options[v][0];
+function entryEmoji(qn, a) {
+  for (const q of qn.questions) {
+    if (q.multi || !optionsOf(q).length) continue;
+    if (ownText(q, a)) return '✏️';
+    const v = a[q.id];
+    if (v != null && q.options[v]) return q.options[v][0];
   }
   return '•';
 }
 
+function renderNav() {
+  const cur = active();
+  return h('div', { class: 'bar' },
+    h('nav', { class: 'tabs', 'aria-label': 'Questionnaires' },
+      allQn().map((qn) => h('button', { class: 'tab', 'aria-current': qn.id === cur.id ? 'page' : false,
+        onclick: () => switchTo(qn.id) }, qnName(qn))),
+      h('button', { class: 'tab', 'aria-label': 'Add or manage questionnaires', title: 'Add or manage questionnaires',
+        onclick: () => go('manage') }, '＋')),
+    h('button', { class: 'ghost', 'aria-label': 'Settings', onclick: () => go('settings') }, '⚙️'));
+}
+
 function renderHome() {
-  const recent = store.history.slice(-14);
+  const qn = active();
+  const all = entriesOf(qn);
+  const recent = all.slice(-14);
   const viewing = s.viewing != null ? store.history[s.viewing] : null;
+  const quick = qn.quick || [];
   return [
-    h('div', { class: 'bar' },
-      h('span', { class: 'muted' }, formatWhen(Date.now()).split(',')[0]),
-      h('button', { class: 'ghost', 'aria-label': 'Settings', onclick: () => go('settings') }, '⚙️')),
-    h('h1', { tabindex: '-1' }, 'Hey 🫶 How are you?'),
+    renderNav(),
+    h('p', { class: 'muted', style: 'margin:8px 0 0' }, formatWhen(Date.now()).split(',')[0]),
+    h('h1', { tabindex: '-1' }, qn.heading || qnName(qn)),
     h('div', { class: 'stack' },
-      h('button', { class: 'primary big wide', onclick: () => start(QUESTIONS.map((q) => q.id)) }, 'Check in'),
-      h('button', { class: 'big wide', onclick: () => start(QUICK.slice()) }, '⚡ Low energy: just mood + need')),
+      h('button', { class: 'primary big wide', onclick: () => start(qn.questions.map((q) => q.id)) }, 'Check in'),
+      quick.length > 0 && h('button', { class: 'big wide', onclick: () => start(quick.slice()) },
+        qn.quickLabel || `⚡ Low energy: just ${quick.join(' + ')}`)),
     !store.settings.partnerId && h('p', { class: 'hint', style: 'margin-top:16px' },
       'Tip: add your partner’s Threema ID in ',
       h('button', { class: 'link', onclick: () => go('settings') }, 'settings'),
       ' to send with a single tap.'),
     recent.length > 0 && h('section', { style: 'margin-top:28px' },
       h('h2', {}, 'Recent'),
-      h('div', { class: 'strip' }, recent.map((e, i) => {
-        const idx = store.history.length - recent.length + i;
+      h('div', { class: 'strip' }, recent.map((e) => {
+        const idx = store.history.indexOf(e);
         return h('button', {
           'aria-label': formatWhen(e.ts), title: formatWhen(e.ts), 'aria-pressed': String(s.viewing === idx),
           onclick: () => { s.viewing = s.viewing === idx ? null : idx; render(); },
-        }, entryEmoji(e.a));
+        }, entryEmoji(qn, e.a));
       })),
-      viewing && h('pre', { class: 'msg', style: 'margin-top:12px' }, buildMessage(viewing.a, viewing.ts))),
+      viewing && h('pre', { class: 'msg', style: 'margin-top:12px' }, buildMessage(qn, viewing.a, viewing.ts))),
   ];
 }
 
 function renderQuestion() {
-  const q = byId[s.flow[s.step]];
+  const q = questionOf(s.qn, s.flow[s.step]);
   const a = s.answers;
+  const options = optionsOf(q);
+  const textOnly = !options.length;
+  const ownOpen = s.ownOpen || textOnly;
   const answered = !!answerText(q, a);
   const setOwn = (v) => { a.own = a.own || {}; if (v) a.own[q.id] = v; else delete a.own[q.id]; };
+  const setNote = (i, v) => {
+    a.notes = a.notes || {};
+    const n = a.notes[q.id] = a.notes[q.id] || [];
+    n[i] = v;
+  };
   const pick = (i) => {
     // emoji and own words are alternatives: picking an emoji drops the text
     setOwn(''); s.ownOpen = false;
@@ -344,46 +556,48 @@ function renderQuestion() {
   };
   const skip = () => {
     delete a[q.id];
-    if (q.notes) { delete a.dayGood; delete a.dayBad; }
+    if (a.notes) delete a.notes[q.id];
     setOwn('');
     next();
   };
-  const needsNext = q.multi || s.notesOpen || s.ownOpen;
-  const ownInput = s.ownOpen && h('input', { type: 'text', class: 'own', placeholder: '✏️ In my own words…',
-    'aria-label': 'In my own words', value: (a.own && a.own[q.id]) || '', maxlength: '200',
+  const needsNext = q.multi || s.notesOpen || ownOpen;
+  const ownInput = ownOpen && h('input', { type: 'text', class: 'own',
+    placeholder: textOnly ? '✏️ Type here…' : '✏️ In my own words…',
+    'aria-label': textOnly ? q.prompt : 'In my own words', value: (a.own && a.own[q.id]) || '',
+    maxlength: textOnly ? '500' : '200',
     oninput: (ev) => {
       setOwn(ev.target.value);
       if (ev.target.value.trim()) {  // typing replaces any emoji choice (without re-rendering, to keep focus)
         delete a[q.id];
         $app.querySelectorAll('.opt').forEach((b) => b.setAttribute('aria-pressed', 'false'));
       }
-      $app.querySelector('.opts').classList.toggle('dim', !!ev.target.value.trim());
+      $app.querySelector('.opts')?.classList.toggle('dim', !!ev.target.value.trim());
     } });
+  const notes = notesOf(q);
+  const noteVals = (a.notes && a.notes[q.id]) || [];
   return [
     h('div', { class: 'bar' },
       h('button', { class: 'ghost', onclick: back }, '← Back'),
       h('span', { class: 'progress' }, s.editing ? 'Change' : `${s.step + 1} / ${s.flow.length}`)),
     h('h1', { tabindex: '-1' }, q.prompt),
     q.multi && h('p', { class: 'muted' }, 'Pick any, then tap Next.'),
-    h('div', { class: 'opts' + (ownText(q, a) ? ' dim' : ''), role: 'group', 'aria-label': q.prompt },
-      q.options.map(([e, l], i) => {
+    !textOnly && h('div', { class: 'opts' + (ownText(q, a) ? ' dim' : ''), role: 'group', 'aria-label': q.prompt },
+      options.map(([e, l], i) => {
         const on = q.multi ? (a[q.id] || []).includes(i) : a[q.id] === i;
         return h('button', { class: 'opt', 'aria-pressed': String(on), 'aria-label': l, onclick: () => pick(i) },
           h('span', { class: 'e', 'aria-hidden': 'true' }, e), h('span', { class: 'l' }, l));
       })),
-    s.ownOpen
-      ? h('div', { class: 'notes', style: 'margin-top:16px' }, ownInput)
+    ownOpen
+      ? h('div', { class: 'notes', style: textOnly ? '' : 'margin-top:16px' }, ownInput)
       : h('button', { class: 'link', style: 'margin-top:12px; align-self:flex-start',
           onclick: () => { s.ownOpen = true; render(); $app.querySelector('input.own')?.focus(); } },
           '✏️ In my own words instead'),
-    q.notes && (s.notesOpen
-      ? h('div', { class: 'notes', style: 'margin-top:16px' },
-          h('input', { type: 'text', placeholder: '👍 What went well? (optional)', 'aria-label': 'What went well', value: a.dayGood || '',
-            oninput: (ev) => { a.dayGood = ev.target.value; } }),
-          h('input', { type: 'text', placeholder: '👎 What felt heavy? (optional)', 'aria-label': 'What felt heavy', value: a.dayBad || '',
-            oninput: (ev) => { a.dayBad = ev.target.value; } }))
+    notes.length > 0 && (s.notesOpen
+      ? h('div', { class: 'notes note-fields', style: 'margin-top:16px' },
+          notes.map(([e, ph], i) => h('input', { type: 'text', placeholder: `${e} ${ph}`, 'aria-label': ph,
+            value: noteVals[i] || '', maxlength: '200', oninput: (ev) => setNote(i, ev.target.value) })))
       : h('button', { class: 'link', style: 'margin-top:12px; align-self:flex-start',
-          onclick: () => { s.notesOpen = true; render(); document.querySelector('.notes input')?.focus(); } },
+          onclick: () => { s.notesOpen = true; render(); $app.querySelector('.note-fields input')?.focus(); } },
           '＋ add a word')),
     h('div', { class: 'footer' },
       h('button', { onclick: skip }, 'Skip'),
@@ -392,9 +606,10 @@ function renderQuestion() {
 }
 
 function renderSummary() {
+  const qn = s.qn;
   const a = s.answers;
-  const msg = buildMessage(a, s.ts);
-  const any = hasAnswers(a);
+  const msg = buildMessage(qn, a, s.ts);
+  const any = hasAnswers(qn, a);
   const id = store.settings.partnerId;
   const doShare = () => navigator.share({ text: msg }).then(() => { record(); toast('Sent ✓'); render(); }).catch(() => {});
   const openedThreema = () => { record(); toast('Opening Threema…'); setTimeout(render, 0); };
@@ -405,11 +620,9 @@ function renderSummary() {
       h('span', { class: 'progress' }, 'Almost done')),
     h('h1', { tabindex: '-1' }, any ? 'Ready to send' : 'Nothing picked yet'),
     h('p', { class: 'muted' }, 'Tap a line to change or add it.'),
-    h('div', { class: 'card' }, QUESTIONS.map((q) => {
+    h('div', { class: 'card' }, qn.questions.map((q) => {
       const t = answerText(q, a);
-      const notes = [
-        q.notes && a.dayGood && '👍 ' + a.dayGood, q.notes && a.dayBad && '👎 ' + a.dayBad,
-      ].filter((n) => n && n.trim().length > 2);
+      const notes = noteTexts(q, a).map(([e, n]) => e + ' ' + n);
       return h('button', { class: 'row' + (t || notes.length ? '' : ' empty'), onclick: () => editQuestion(q.id) },
         h('span', { class: 'k' }, q.label),
         h('span', { class: 'grow' }, t || (notes.length ? '' : '＋ add'),
@@ -440,6 +653,97 @@ async function copy(text) {
   } catch (_) { return false; }
 }
 
+function renderManage() {
+  const err = h('p', { class: 'err', role: 'alert' });
+  const importText = (text) => {
+    let cfg;
+    try { cfg = parseConfig(text); } catch (e) { err.textContent = e.message; return; }
+    const existing = store.custom.find((c) => c.id === cfg.id);
+    if (existing && !confirm(`Replace your existing “${existing.title}” with this version?`)) return;
+    addConfig(cfg);
+    toast(`Added ${qnName(cfg)} ✓`);
+    reset();
+    go('home');
+  };
+  const fileIn = h('input', { type: 'file', accept: '.json,application/json', style: 'display:none',
+    onchange: (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (f) f.text().then(importText, () => { err.textContent = 'Could not read that file.'; });
+      ev.target.value = '';
+    } });
+  const pasteIn = h('textarea', { placeholder: '{ "title": "…", "questions": [ … ] }', 'aria-label': 'Questionnaire JSON',
+    spellcheck: 'false', oninput: () => { err.textContent = ''; } });
+  const remove = (cfg) => {
+    if (!confirm(`Remove “${cfg.title}” from this device?`)) return;
+    const n = entriesOf(cfg).length;
+    if (n && confirm(`Also delete its ${n} saved check-in${n === 1 ? '' : 's'}?\n(Cancel keeps them in the history export.)`)) {
+      store.history = store.history.filter((e) => e.q !== cfg.id);
+    }
+    store.custom = store.custom.filter((c) => c.id !== cfg.id);
+    if (store.settings.activeId === cfg.id) store.settings.activeId = 'default';
+    persist();
+    toast('Removed');
+    reset();
+    go('manage');
+  };
+  return [
+    h('div', { class: 'bar' },
+      h('button', { class: 'ghost', onclick: () => go('home') }, '← Back'),
+      h('span', { class: 'progress' }, 'Questionnaires')),
+    h('h1', { tabindex: '-1' }, 'Questionnaires'),
+    h('section', { class: 'stack' },
+      h('h2', {}, 'On this device'),
+      h('div', { class: 'card' },
+        h('div', { class: 'item' }, h('div', { class: 't' }, qnName(DEFAULT)), h('div', { class: 'muted' }, 'Built in')),
+        store.custom.map((cfg) => h('div', { class: 'item' },
+          h('div', { class: 't' }, qnName(cfg)),
+          h('div', { class: 'muted' }, `${cfg.questions.length} question${cfg.questions.length === 1 ? '' : 's'}`),
+          h('div', { class: 'actions' },
+            h('button', { onclick: () => download(`${cfg.id}.checkin.json`, cfg) }, 'Export'),
+            h('button', { onclick: () => copy(linkCache.get(cfg.id) || setupLink(cfg)).then((ok) => toast(ok ? 'Setup link copied ✓' : 'Could not copy')) }, 'Copy setup link'),
+            h('button', { onclick: () => remove(cfg) }, 'Remove'))))),
+      store.custom.length > 0 && h('p', { class: 'muted' },
+        'A setup link carries the whole questionnaire. Opening it on another phone adds it there. Anyone who sees the link can read the questions.')),
+    h('section', { class: 'stack' },
+      h('h2', {}, 'Add one'),
+      h('p', { class: 'muted' }, 'Pick a questionnaire file (.checkin.json) or paste its contents. It is stored only in this browser.'),
+      fileIn,
+      h('button', { class: 'primary wide', onclick: () => fileIn.click() }, 'Choose file…'),
+      pasteIn,
+      h('button', { class: 'wide', onclick: () => importText(pasteIn.value) }, 'Add from pasted text'),
+      err),
+    h('section', { class: 'stack' },
+      h('h2', {}, 'Make your own'),
+      h('p', { class: 'muted' }, 'Download the built-in questions as a file, edit it in any text editor, then add it here.'),
+      h('button', { class: 'wide', onclick: () => download('my-check-in.checkin.json', templateConfig()) }, 'Download template')),
+  ];
+}
+
+function renderSetup() {
+  const p = s.pending || {};
+  const done = () => { s.pending = null; reset(); go('home'); };
+  if (!p.cfg) {
+    return [
+      h('h1', { tabindex: '-1' }, 'Could not add questionnaire'),
+      h('p', { class: 'err' }, p.error || 'Unknown problem.'),
+      h('button', { class: 'wide', onclick: done }, 'OK'),
+    ];
+  }
+  const existing = store.custom.find((c) => c.id === p.cfg.id);
+  return [
+    h('h1', { tabindex: '-1' }, `Add ${qnName(p.cfg)}?`),
+    h('p', { class: 'muted' }, existing
+      ? `This replaces your current “${existing.title}”. Your saved check-ins stay.`
+      : `A setup link with ${p.cfg.questions.length} questions. It is stored only in this browser.`),
+    h('div', { class: 'card' }, h('div', { class: 'item' },
+      h('ul', { class: 'plain' }, p.cfg.questions.map((q) => h('li', {}, q.prompt))))),
+    h('div', { class: 'stack', style: 'margin-top:20px' },
+      h('button', { class: 'primary big wide', onclick: () => { addConfig(p.cfg); toast(`Added ${qnName(p.cfg)} ✓`); done(); } },
+        existing ? 'Replace' : 'Add'),
+      h('button', { class: 'ghost wide', onclick: done }, 'Cancel')),
+  ];
+}
+
 function renderSettings() {
   const st = store.settings;
   const err = h('small', { class: 'err', role: 'alert' });
@@ -459,13 +763,6 @@ function renderSettings() {
     toast('Saved ✓');
     go('home');
   };
-  const exportJson = () => {
-    const blob = new Blob([JSON.stringify(store.history, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = h('a', { href: url, download: `checkins-${new Date().toISOString().slice(0, 10)}.json` });
-    document.body.append(link); link.click(); link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  };
   const wipe = () => {
     if (!confirm('Delete all saved check-ins on this device?')) return;
     store.history = []; s.viewing = null; persist(); toast('History deleted'); render();
@@ -482,14 +779,20 @@ function renderSettings() {
       h('label', { class: 'check' }, histIn, 'Keep my check-ins on this device'),
       h('button', { class: 'primary big wide', onclick: saveAll }, 'Save')),
     h('section', { class: 'stack' },
+      h('h2', {}, 'Questionnaires'),
+      h('p', { class: 'muted' }, `Built-in check-in plus ${store.custom.length} of your own.`),
+      h('button', { class: 'wide', onclick: () => go('manage') }, 'Add or manage questionnaires')),
+    h('section', { class: 'stack' },
       h('h2', {}, 'History'),
       h('p', { class: 'muted' }, `${store.history.length} check-in${store.history.length === 1 ? '' : 's'} stored only in this browser. Nothing is sent anywhere unless you share it.`),
-      h('button', { class: 'wide', onclick: exportJson, disabled: !store.history.length }, 'Export (JSON)'),
+      h('button', { class: 'wide', disabled: !store.history.length,
+        onclick: () => download(`checkins-${new Date().toISOString().slice(0, 10)}.json`, store.history) }, 'Export (JSON)'),
       h('button', { class: 'wide', onclick: wipe, disabled: !store.history.length }, 'Delete all')),
   ];
 }
 
-const SCREENS = { home: renderHome, question: renderQuestion, summary: renderSummary, settings: renderSettings };
+const SCREENS = { home: renderHome, question: renderQuestion, summary: renderSummary, settings: renderSettings,
+  manage: renderManage, setup: renderSetup };
 let lastView = '';
 function render() {
   $app.replaceChildren(...SCREENS[s.screen]().filter(Boolean));
@@ -501,8 +804,27 @@ function render() {
   }
 }
 
+async function openSetupFromHash() {
+  const pending = await readSetupHash();
+  if (!pending) return false;
+  const have = pending.cfg && store.custom.find((c) => c.id === pending.cfg.id);
+  if (have && JSON.stringify(have) === JSON.stringify(pending.cfg)) {
+    // Already have exactly this one (e.g. tapped the link under a partner's check-in): just open it.
+    store.settings.activeId = have.id;
+    persist();
+    reset();
+    go('home');
+    return true;
+  }
+  reset();
+  s.pending = pending;
+  go('setup');
+  return true;
+}
+window.addEventListener('hashchange', () => { openSetupFromHash(); });
+
 reset();
-render();
+refreshLinks().then(openSetupFromHash).then((opened) => { if (!opened) render(); });
 
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').catch(() => {});

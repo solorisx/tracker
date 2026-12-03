@@ -1,0 +1,3 @@
+# Personal questionnaires: import them on your phone, never commit or deploy them.
+private/
+*.private.checkin.json
